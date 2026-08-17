@@ -21,7 +21,7 @@ Diagnosis is the safe default. Optimization always begins with a current diagnos
 - Keeps diagnosis read-only and gates optimization on evidence, authorization, and rollback values.
 - Supports direct router operation when the agent has browser and local-network access.
 - Falls back to guided instructions when direct control is unavailable.
-- Includes a sanitized, read-only network probe with validated HTTPS endpoints for macOS and Linux.
+- Includes a sanitized, read-only network probe with validated HTTPS endpoints for macOS, Linux, and Windows.
 - Handles 2.4/5/6 GHz width and channel decisions, DFS, band steering, mesh, MLO, TWT, QoS/SQM, IPv4, and IPv6.
 - Avoids universal tweaks such as always choosing channel 149, disabling IPv6, or changing DNS without evidence.
 - Never asks users to send router or Wi-Fi passwords in chat.
@@ -42,7 +42,7 @@ The core `SKILL.md` follows the open Agent Skills format. The same project can b
 ## Requirements
 
 - The skill instructions have no third-party runtime dependencies.
-- The optional network probe requires Python 3.9 or later plus the system `ping` and `curl` commands. Automatic gateway detection on Linux also requires the `ip` command from iproute2.
+- The optional network probe requires Python 3.9 or later plus the system `ping` and `curl` commands. Automatic gateway detection on Linux also requires the `ip` command from iproute2; on Windows it uses the built-in `route` command.
 - Direct router changes require an agent runtime with access to the user's local network and a browser-control or equivalent management tool. Without those capabilities, the skill uses guided mode.
 - Repository validation uses `uv`; it is needed only by contributors running the validation command below.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a read-only, sanitized Wi-Fi path baseline on macOS or Linux."""
+"""Run a read-only, sanitized Wi-Fi path baseline on macOS, Linux, or Windows."""
 
 from __future__ import annotations
 
@@ -60,6 +60,16 @@ def detect_gateway(system: str) -> str | None:
         result = run(["ip", "route", "show", "default"], 5)
         match = re.search(r"\bvia\s+(\S+)", result.stdout)
         return match.group(1) if match else None
+
+    if system == "Windows" and shutil.which("route"):
+        # The header of `route print` is localized; the table rows are not. A host
+        # with a VPN or a second adapter has several default routes, so take the one
+        # Windows itself would use -- lowest metric -- not the first row printed.
+        result = run(["route", "print", "-4"], 5)
+        routes = re.findall(
+            r"^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\S+)\s+\S+\s+(\d+)", result.stdout, re.MULTILINE
+        )
+        return min(routes, key=lambda route: int(route[1]))[0] if routes else None
 
     return None
 
@@ -184,13 +194,55 @@ def parse_ping(output: str) -> dict[str, Any]:
     return parsed
 
 
+def parse_windows_ping(output: str, sent: int) -> dict[str, Any]:
+    """Parse Windows ping from its per-reply lines instead of its summary.
+
+    Windows localizes the whole summary block and never reports jitter, but the
+    per-reply `time=NNms` / `time<1ms` token stays ASCII in every display
+    language. The summary block spells its times `= NNms` with surrounding
+    spaces, so refusing spaces here is what keeps summary lines out of the
+    samples -- and, unlike a `TTL=` guard, it still matches IPv6 replies, which
+    Windows prints without a TTL field. Lines with no reply time are timeouts
+    or unreachable notices, i.e. loss.
+    """
+    samples: list[float] = []
+    for line in output.splitlines():
+        match = re.search(r"([<=])(\d+)ms", line)
+        if match:
+            # ponytail: "<1ms" carries no sub-ms resolution; 0.5 is the midpoint.
+            samples.append(0.5 if match.group(1) == "<" else float(match.group(2)))
+
+    if not samples:
+        return {
+            "packet_loss_percent": 100.0 if sent else None,
+            "min_ms": None,
+            "avg_ms": None,
+            "max_ms": None,
+            "jitter_ms": None,
+        }
+
+    average = sum(samples) / len(samples)
+    return {
+        "packet_loss_percent": round((sent - len(samples)) / sent * 100, 1),
+        "min_ms": min(samples),
+        "avg_ms": round(average, 3),
+        "max_ms": max(samples),
+        # Population standard deviation -- the statistic Linux ping reports as mdev.
+        "jitter_ms": round((sum((s - average) ** 2 for s in samples) / len(samples)) ** 0.5, 3),
+    }
+
+
 def probe_gateway(gateway: str, count: int, interval: float, system: str) -> dict[str, Any]:
     if not shutil.which("ping"):
         return {"status": "skipped", "reason": "ping is unavailable"}
 
-    if system == "Windows":
+    windows = system == "Windows"
+    if windows:
+        # Windows ping has no interval flag: -w is the per-reply wait (floored at
+        # 1s below), and the gap between probes is fixed at ~1s. A lost probe costs
+        # both, so budget for both -- a kill here discards every collected sample.
         command = ["ping", "-n", str(count), "-w", str(max(1000, int(interval * 1000))), gateway]
-        timeout = count * max(interval, 1.0) + 10
+        timeout = count * (max(interval, 1.0) + 1.0) + 15
     else:
         command = ["ping", "-c", str(count), "-i", str(interval), gateway]
         timeout = count * interval + 10
@@ -199,7 +251,7 @@ def probe_gateway(gateway: str, count: int, interval: float, system: str) -> dic
     combined = "\n".join((result.stdout, result.stderr))
     return {
         "status": "ok" if result.returncode == 0 else "failed",
-        "summary": parse_ping(combined),
+        "summary": parse_windows_ping(combined, count) if windows else parse_ping(combined),
         "error": result.error,
     }
 
@@ -226,7 +278,7 @@ def probe_http(urls: list[str], attempts: int, timeout: float) -> dict[str, Any]
                         "--max-filesize",
                         "65536",
                         "-o",
-                        "/dev/null",
+                        os.devnull,
                         "-sS",
                         "-w",
                         write_format,
@@ -263,7 +315,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run read-only local-gateway and HTTPS checks without collecting Wi-Fi credentials."
     )
-    parser.add_argument("--gateway", help="Default gateway address; auto-detected on macOS and Linux")
+    parser.add_argument("--gateway", help="Default gateway address; auto-detected on macOS, Linux, and Windows")
     parser.add_argument("--count", type=int, default=50, help="Local ping count (default: 50)")
     parser.add_argument("--interval", type=float, default=0.2, help="Seconds between pings (default: 0.2)")
     parser.add_argument("--url", action="append", dest="urls", help="HTTPS endpoint; repeat for multiple endpoints")

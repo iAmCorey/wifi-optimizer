@@ -23,6 +23,32 @@ Do not block safe read-only inspection on details that can be discovered.
 
 Use `scripts/network_probe.py` when Python and basic network tools are available. Pass `--gateway` if automatic detection fails. Prefer the bundled public HTTPS endpoints and never pass credentials or secret URL components.
 
+### Windows command notes
+
+`ip route`, `route -n get default`, and `ping -c` / `ping -i` are macOS/Linux only. On Windows,
+`scripts/network_probe.py` already handles the gateway and HTTPS baseline. Note that `--interval`
+does not control probe spacing there: Windows ping has no interval flag and always spaces probes
+~1s apart. It only sets the per-reply wait (`ping -w`), and is floored at 1 second there.
+
+For the radio evidence asked for in section 2 item 5 and in section 3, use these read-only
+commands:
+
+| Evidence | Command |
+| --- | --- |
+| Band, channel, radio type, signal quality, BSSID, PHY rates | `netsh wlan show interfaces` |
+| Neighbouring APs, co-channel overlap, congestion | `netsh wlan show networks mode=bssid` |
+| Disconnect, roaming, and association history | `Get-WinEvent -LogName 'Microsoft-Windows-WLAN-AutoConfig/Operational' -MaxEvents 200` |
+
+Match those events on their numeric ids, never on their message text, which Windows localizes:
+8001 connected, 8002 failed to connect, 8003 disconnected, 11005 / 11006 security succeeded /
+failed. Every event names the network it belongs to — read that field before attributing a
+failure to the network under investigation, or a client's other networks will be counted as
+faults of this one.
+
+Windows reports signal as a 0-100 quality percentage, not dBm. Treat it as approximate and never
+convert it to a precise RSSI figure. BSSIDs are MAC addresses: read them to compare channels, but
+never report them.
+
 ## 3. Inspect the router read-only
 
 Read only the values required for diagnosis:

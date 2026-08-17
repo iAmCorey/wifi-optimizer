@@ -52,6 +52,23 @@ class GatewayTests(unittest.TestCase):
             probe.validate_gateway("-f")
 
 
+class WindowsGatewayTests(unittest.TestCase):
+    def test_windows_gateway_prefers_the_lowest_metric_default_route(self) -> None:
+        route_output = """
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0      192.0.2.9      192.0.2.50     35
+          0.0.0.0          0.0.0.0      192.0.2.1     192.0.2.100     25
+"""
+        with mock.patch.object(probe.shutil, "which", return_value="route.exe"):
+            with mock.patch.object(probe, "run", return_value=probe.CommandResult(0, route_output, "")):
+                self.assertEqual(probe.detect_gateway("Windows"), "192.0.2.1")
+
+    def test_windows_gateway_is_none_when_no_default_route_is_listed(self) -> None:
+        with mock.patch.object(probe.shutil, "which", return_value="route.exe"):
+            with mock.patch.object(probe, "run", return_value=probe.CommandResult(0, "no routes", "")):
+                self.assertIsNone(probe.detect_gateway("Windows"))
+
+
 class PingParsingTests(unittest.TestCase):
     def test_parses_macos_ping(self) -> None:
         output = """
@@ -87,6 +104,40 @@ round-trip min/avg/max = 1.000/2.000/3.000 ms
         parsed = probe.parse_ping(output)
         self.assertEqual(parsed["avg_ms"], 2.0)
         self.assertIsNone(parsed["jitter_ms"])
+
+
+class WindowsPingParsingTests(unittest.TestCase):
+    def test_parses_localized_windows_ping_and_counts_timeouts_as_loss(self) -> None:
+        output = """
+回覆自 192.168.1.1: 位元組=32 時間=2ms TTL=64
+回覆自 192.168.1.1: 位元組=32 時間<1ms TTL=64
+要求等候逾時。
+Reply from 192.168.1.1: bytes=32 time=5ms TTL=64
+最小值 = 1ms，最大值 = 5ms，平均 = 2ms
+"""
+        parsed = probe.parse_windows_ping(output, 4)
+        self.assertEqual(parsed["packet_loss_percent"], 25.0)
+        self.assertEqual(parsed["min_ms"], 0.5)
+        self.assertEqual(parsed["max_ms"], 5.0)
+        self.assertAlmostEqual(parsed["avg_ms"], 2.5)
+        # Population standard deviation of [2.0, 0.5, 5.0], as Linux ping's mdev.
+        self.assertAlmostEqual(parsed["jitter_ms"], 1.871)
+
+    def test_parses_windows_ipv6_ping_which_has_no_ttl_field(self) -> None:
+        output = """
+Reply from fe80::1%12: time=3ms
+Reply from fe80::1%12: time<1ms
+Request timed out.
+"""
+        parsed = probe.parse_windows_ping(output, 3)
+        self.assertAlmostEqual(parsed["packet_loss_percent"], 33.3)
+        self.assertEqual(parsed["max_ms"], 3.0)
+        self.assertEqual(parsed["min_ms"], 0.5)
+
+    def test_reports_total_loss_when_nothing_replies(self) -> None:
+        parsed = probe.parse_windows_ping("要求等候逾時。\n要求等候逾時。", 2)
+        self.assertEqual(parsed["packet_loss_percent"], 100.0)
+        self.assertIsNone(parsed["avg_ms"])
 
 
 class EndpointTests(unittest.TestCase):
